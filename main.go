@@ -741,6 +741,11 @@ func Main() {
 		return
 	}
 
+	// 同一设备的单帧截图在解析设备/建立 RSD 连接之前先排队：并发进程只排队，不并发冲击设备。
+	// 等待计入整体 20s 预算；锁随进程退出由操作系统释放。
+	releaseScreenshotQueue := acquireScreenshotQueueForCommand(arguments)
+	defer releaseScreenshotQueue()
+
 	tunnelInfo := tunnelInfoConfigFromArgs(arguments)
 	// Keyboard input talks only to an existing per-device daemon; starting and
 	// stopping that daemon also bypasses single-device resolution.
