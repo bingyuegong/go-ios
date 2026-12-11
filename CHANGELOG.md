@@ -13,6 +13,12 @@ Use `## [Unreleased]` to jot down notable changes between releases if you like.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`ios image list` no longer reports `none` for a mounted developer disk image on iOS 27.** `LookupImage` returns an empty signature list there although the image is mounted; the mounter now also asks `CopyDevices`. Images without a signature are printed as `image mounted` (with `type`, `mountPath`, `version`, `build`); images with a signature keep the `image signature` line. `ImageMounter` gained `MountedImages()`, and `image mount`/`image auto` use it for the "already mounted" check. The REST `GET /device/{udid}/image` list reports such images as `<type>@<mountPath>`.
+- **`ios image unmount` and personalized `MountImage` now read the device response.** A refused request (for example `Failed to unload launchd jobs` while developer services are in use) used to be logged as success; it is now returned as an error.
+- **`ios image list` prints `none` with `verified=true` only when the CopyDevices cross-check ran.** If it could not run, `none` is logged as a warning with `verified=false`. Tools that cannot cross-check on their own (for example on Windows, where `devicectl` does not exist) should treat a `none` without `verified=true` — which is what older go-ios builds print — as "unknown", not "no image".
+
 ## [1.2.0] - 2026-06-08
 
 ## Highlights

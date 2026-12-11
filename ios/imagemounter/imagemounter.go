@@ -26,7 +26,12 @@ type DeveloperDiskImageMounter struct {
 
 // ImageMounter mounts developer disk images to an iOS device, and give a list of already mounted images
 type ImageMounter interface {
+	// ListImages returns the signatures reported by LookupImage. It can miss images that are mounted but have
+	// no signature (iOS 27), use MountedImages to know whether an image is really mounted.
 	ListImages() ([][]byte, error)
+	// MountedImages returns every mounted developer disk image, including ones LookupImage does not report.
+	// On ErrIncompleteImageList the returned list is still usable but an empty list is not proof of "no image".
+	MountedImages() ([]MountedImage, error)
 	MountImage(imagePath string) error
 	UnmountImage() error
 	io.Closer
@@ -99,16 +104,7 @@ func (conn *DeveloperDiskImageMounter) MountImage(imagePath string) error {
 }
 
 func (conn *DeveloperDiskImageMounter) UnmountImage() error {
-	req := map[string]interface{}{
-		"Command":   "UnmountImage",
-		"MountPath": "/Developer",
-	}
-	golog.Debug("sending", "module", logModule, "request", req)
-	err := conn.plistRw.Write(req)
-	if err != nil {
-		return err
-	}
-	return nil
+	return unmountImage(conn.plistRw, "/Developer", "")
 }
 
 func (conn *DeveloperDiskImageMounter) mountImage(signatureBytes []byte) error {
@@ -194,11 +190,11 @@ func MountImage(device ios.DeviceEntry, path string) error {
 	}
 	defer conn.Close()
 
-	signatures, err := conn.ListImages()
-	if err != nil {
+	images, err := conn.MountedImages()
+	if err != nil && !errors.Is(err, ErrIncompleteImageList) {
 		return fmt.Errorf("failed getting image list: %v", err)
 	}
-	if len(signatures) != 0 {
+	if len(images) != 0 {
 		golog.Warn("there is already a developer image mounted, reboot the device if you want to remove it. aborting.", "module", logModule, "udid", device.Properties.SerialNumber, "imagePath", path)
 		return nil
 	}

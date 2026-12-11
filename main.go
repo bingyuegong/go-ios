@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -435,7 +436,7 @@ The commands work as following:
                                                                         You can specify a dir where images should be cached.
                                                                         The default is the current dir.
 
-    ios image list [options]                        List currently mounted developers images' signatures
+    ios image list [options]                        List currently mounted developers images (signature, or type/mount path when the device gives no signature, e.g. iOS 27). Prints "none" when nothing is mounted.
     
     ios image mount [-p <imagepath>] [options]  Mount a image from <imagepath>
                                                     For iOS 17+ (personalized developer disk images),
@@ -880,14 +881,34 @@ func outputPrettyStateList(types []instruments.ProfileType) {
 func listMountedImages(device ios.DeviceEntry) {
 	conn, err := imagemounter.NewImageMounter(device)
 	exitIfError("failed connecting to image mounter", err)
-	signatures, err := conn.ListImages()
-	exitIfError("failed getting image list", err)
-	if len(signatures) == 0 {
-		slog.Info("none")
+	defer conn.Close()
+	// MountedImages also asks CopyDevices: on iOS 27 the image is mounted but LookupImage returns no signature,
+	// which used to print "none" for a perfectly usable image.
+	images, err := conn.MountedImages()
+	incomplete := errors.Is(err, imagemounter.ErrIncompleteImageList)
+	if !incomplete {
+		exitIfError("failed getting image list", err)
+	}
+	if len(images) == 0 {
+		// "verified" tells scripts whether "none" is trustworthy: older go-ios builds print a bare "none" that is
+		// wrong for a mounted image on iOS 27, so callers that cannot cross-check (e.g. on Windows) must treat a
+		// "none" without verified=true as unknown.
+		if incomplete {
+			slog.Warn("none", "verified", false, "note", "CopyDevices cross-check failed, the image may still be mounted", "err", err.Error())
+		} else {
+			slog.Info("none", "verified", true)
+		}
 		return
 	}
-	for _, sig := range signatures {
-		slog.Info("image signature", "signature", fmt.Sprintf("%x", sig))
+	for _, img := range images {
+		if len(img.Signature) > 0 {
+			// Keep the message and the "signature" attribute: scripts parse them.
+			slog.Info("image signature", "signature", fmt.Sprintf("%x", img.Signature),
+				"type", img.Type, "mountPath", img.MountPath, "version", img.Version, "build", img.BuildVersion)
+			continue
+		}
+		slog.Info("image mounted", "type", img.Type, "mountPath", img.MountPath,
+			"version", img.Version, "build", img.BuildVersion)
 	}
 }
 

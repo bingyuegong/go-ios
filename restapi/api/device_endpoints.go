@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,15 +47,23 @@ func GetImages(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, err)
 		return
 	}
-	signatures, err := conn.ListImages()
-	if err != nil {
+	defer conn.Close()
+	images, err := conn.MountedImages()
+	// An incomplete list (CopyDevices cross-check failed) is still the best answer we have.
+	if err != nil && !errors.Is(err, imagemounter.ErrIncompleteImageList) {
 		c.JSON(http.StatusInternalServerError, err)
 		return
 	}
 
-	res := make([]string, len(signatures))
-	for i, sig := range signatures {
-		res[i] = fmt.Sprintf("%x", sig)
+	// Signature as hex when the device reports one. Images the device does not give a signature for (iOS 27)
+	// are reported as "<type>@<mountPath>" so that the list is no longer empty for a mounted image.
+	res := make([]string, len(images))
+	for i, img := range images {
+		if len(img.Signature) > 0 {
+			res[i] = fmt.Sprintf("%x", img.Signature)
+		} else {
+			res[i] = fmt.Sprintf("%s@%s", img.Type, img.MountPath)
+		}
 	}
 	c.JSON(http.StatusOK, res)
 

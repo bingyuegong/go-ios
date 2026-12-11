@@ -150,16 +150,7 @@ func (p PersonalizedDeveloperDiskImageMounter) MountImage(imagePath string) erro
 }
 
 func (p PersonalizedDeveloperDiskImageMounter) UnmountImage() error {
-	req := map[string]interface{}{
-		"Command":   "UnmountImage",
-		"MountPath": "/System/Developer",
-	}
-	golog.Debug("sending", "module", logModule, "udid", p.entry.Properties.SerialNumber, "request", req)
-	err := p.plistRw.Write(req)
-	if err != nil {
-		return err
-	}
-	return nil
+	return unmountImage(p.plistRw, "/System/Developer", p.entry.Properties.SerialNumber)
 }
 
 func (p PersonalizedDeveloperDiskImageMounter) queryPersonalizationManifest(dmgPath string) ([]byte, error) {
@@ -296,7 +287,9 @@ func (p PersonalizedDeveloperDiskImageMounter) mountPersonalizedImage(signatureB
 	if err != nil {
 		return fmt.Errorf("mountPersonalizedImage: failed to read response for 'MountImage': %w", err)
 	}
-	return nil
+	// The device answers a refused mount with Error/DetailedError. It used to be ignored, so a failed mount
+	// was reported as "success mounting image".
+	return checkDeviceResponse("MountImage", res)
 }
 
 func getFileSize(p string) (uint64, error) {
