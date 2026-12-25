@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
@@ -2128,7 +2129,9 @@ func pairDevice(device ios.DeviceEntry, orgIdentityP12File string, p12Password s
 	slog.Info(fmt.Sprintf("Successfully paired %s", device.Properties.SerialNumber))
 }
 
-func startTunnel(ctx context.Context, recordsPath string, tunnelInfoHost string, tunnelInfoPort int, userspaceTUN bool, udid string) {
+// tunnelListener 非 nil 时表示端口由自动分配器绑定（已持有监听套接字），
+// ServeTunnelInfoWithListener 直接在该 listener 上提供服务。
+func startTunnel(ctx context.Context, recordsPath string, tunnelInfoHost string, tunnelInfoPort int, userspaceTUN bool, udid string, tunnelListener net.Listener) {
 	// 包一层可取消的 ctx，用于捕获信号后触发清理
 	innerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -2191,7 +2194,12 @@ func startTunnel(ctx context.Context, recordsPath string, tunnelInfoHost string,
 	}()
 
 	go func() {
-		err := tunnel.ServeTunnelInfo(tm, tunnelInfoHost, tunnelInfoPort)
+		var err error
+		if tunnelListener != nil {
+			err = tunnel.ServeTunnelInfoWithListener(tm, tunnelListener)
+		} else {
+			err = tunnel.ServeTunnelInfo(tm, tunnelInfoHost, tunnelInfoPort)
+		}
 		if err != nil {
 			exitIfError("failed to start tunnel server", err)
 		}

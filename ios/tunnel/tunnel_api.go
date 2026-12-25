@@ -111,6 +111,16 @@ func ServeTunnelInfo(tm *TunnelManager, host string, port int) error {
 	return nil
 }
 
+// ServeTunnelInfoWithListener serves the tunnel info HTTP API on an already
+// bound listener. Used by auto-allocation, which binds the port while holding
+// the allocation lock so no other process can steal it before the server starts.
+func ServeTunnelInfoWithListener(tm *TunnelManager, listener net.Listener) error {
+	if err := http.Serve(listener, tunnelInfoMux(tm)); err != nil {
+		return fmt.Errorf("ServeTunnelInfoWithListener: failed to start http server: %w", err)
+	}
+	return nil
+}
+
 func tunnelInfoMux(tm *TunnelManager) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(writer http.ResponseWriter, request *http.Request) {

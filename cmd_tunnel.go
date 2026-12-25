@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -35,18 +36,21 @@ func tunnelTargetUDID(args docopt.Opts) string {
 // tunnelPortForUDID 返回指定 udid 应使用的 tunnel-info-port。
 // 若用户显式传了 --tunnel-info-port（即 ctx.TunnelInfoPort != 默认值），直接使用；
 // 否则从本地注册表查询，查不到则降级到默认 60105。
-func tunnelPortForUDID(ctx tunnelCommandContext, udid string) int {
+// 返回 ok=false 表示既未显式指定端口，注册表中也没有该设备的有效记录。
+// 单设备 agent 的端口由自动分配器分配并写入注册表，因此这里不再降级到默认端口，
+// 避免误连到默认端口上的其他服务。
+func tunnelPortForUDID(ctx tunnelCommandContext, udid string) (int, bool) {
 	_, explicitErr := ctx.Args.Int("--tunnel-info-port")
 	if explicitErr == nil {
 		// 用户显式指定了端口，直接使用
-		return ctx.TunnelInfoPort
+		return ctx.TunnelInfoPort, true
 	}
 	if udid != "" {
 		if port, ok := globalTunnelPortRegistry.Lookup(udid); ok {
-			return port
+			return port, true
 		}
 	}
-	return ctx.TunnelInfoPort // 降级到默认 60105
+	return 0, false
 }
 
 func dispatchTunnelCommand(ctx tunnelCommandContext) bool {
@@ -89,7 +93,25 @@ func dispatchTunnelCommand(ctx tunnelCommandContext) bool {
 		}
 		// If --udid is given, restrict this agent to that one device so it can run
 		// as an isolated per-device tunnel agent (see NewTunnelManagerForDevice).
-		startTunnel(context.TODO(), pairRecordsPath, ctx.TunnelInfoHost, ctx.TunnelInfoPort, useUserspaceNetworking, tunnelTargetUDID(ctx.Args))
+		udid := tunnelTargetUDID(ctx.Args)
+		port := ctx.TunnelInfoPort
+		var tunnelListener net.Listener
+		if _, explicitErr := ctx.Args.Int("--tunnel-info-port"); explicitErr != nil && udid != "" {
+			// 未显式指定端口：优先复用注册表中仍在运行的记录；
+			// 否则由全局分配器自动分配（28100 起，步长 10，累加到 48100 后回绕）。
+			if registryPort, ok := globalTunnelPortRegistry.Lookup(udid); ok {
+				port = registryPort
+			} else {
+				allocated, ln, allocErr := globalTunnelAutoAllocator.Allocate(ctx.TunnelInfoHost, useUserspaceNetworking)
+				if allocErr != nil {
+					exitIfError("failed to auto allocate tunnel-info-port", allocErr)
+				}
+				port = allocated
+				tunnelListener = ln
+				slog.Info("auto allocated tunnel-info-port", "udid", udid, "port", port)
+			}
+		}
+		startTunnel(context.TODO(), pairRecordsPath, ctx.TunnelInfoHost, port, useUserspaceNetworking, udid, tunnelListener)
 	} else if listCommand {
 		udid := tunnelTargetUDID(ctx.Args)
 		var (
@@ -98,9 +120,13 @@ func dispatchTunnelCommand(ctx tunnelCommandContext) bool {
 		)
 		if udid != "" {
 			// 指定了 -u，只查该设备对应的 agent
-			listPort := tunnelPortForUDID(ctx, udid)
-			tunnels, err = tunnel.ListRunningTunnels(ctx.TunnelInfoHost, listPort)
-			exitIfError("failed to get tunnel infos", err)
+			listPort, ok := tunnelPortForUDID(ctx, udid)
+			if !ok {
+				tunnels = []tunnel.Tunnel{}
+			} else {
+				tunnels, err = tunnel.ListRunningTunnels(ctx.TunnelInfoHost, listPort)
+				exitIfError("failed to get tunnel infos", err)
+			}
 		} else {
 			// 未指定 -u：遍历注册表中所有已知端口，聚合所有 agent 的 tunnel 列表
 			portMap := globalTunnelPortRegistry.All()
@@ -141,8 +167,13 @@ func dispatchTunnelCommand(ctx tunnelCommandContext) bool {
 		if udid == "" {
 			exitIfError("failed to stop tunnel", fmt.Errorf("-u is required"))
 		}
-		port := tunnelPortForUDID(ctx, udid)
-		err := tunnel.StopTunnelForDevice(udid, ctx.TunnelInfoHost, port)
+		port, ok := tunnelPortForUDID(ctx, udid)
+		var err error
+		if ok {
+			err = tunnel.StopTunnelForDevice(udid, ctx.TunnelInfoHost, port)
+		} else {
+			slog.Warn("no tunnel port registered for device; skip agent request", "udid", udid)
+		}
 		// 无论 stop 是否成功（agent 可能已不在），都清除注册表记录
 		if regErr := globalTunnelPortRegistry.Unregister(udid); regErr != nil {
 			slog.Warn("failed to unregister tunnel port", "udid", udid, "error", regErr)
@@ -161,7 +192,10 @@ func dispatchTunnelCommand(ctx tunnelCommandContext) bool {
 		if udid == "" {
 			exitIfError("failed to refresh tunnel", fmt.Errorf("-u is required"))
 		}
-		port := tunnelPortForUDID(ctx, udid)
+		port, ok := tunnelPortForUDID(ctx, udid)
+		if !ok {
+			exitIfError("failed to refresh tunnel", fmt.Errorf("no tunnel port registered for %s", udid))
+		}
 		tun, err := tunnel.RefreshTunnelForDevice(udid, ctx.TunnelInfoHost, port, 30*time.Second)
 		exitIfError("failed to refresh tunnel", err)
 		if JSONdisabled {
